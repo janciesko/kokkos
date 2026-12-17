@@ -353,5 +353,72 @@ inline void parallel_scan(const size_t work_count, const FunctorType& functor,
   RangePolicy<execution_space> policy(0, work_count);
   Impl::parallel_scan_dispatch(Impl::NoLabel{}, policy, functor, return_value);
 }
+
+/** \brief  Serial parallel_scan by the calling execution context.
+ *
+ *  Every caller runs the full range. The closure is invoked once per index
+ *  with final == true, the same as a one-lane ThreadVectorRange scan.
+ */
+#if defined(KOKKOS_ENABLE_OPENACC)
+#pragma acc routine seq
+#endif
+template <typename iType, class Closure, typename ReducerType>
+KOKKOS_INLINE_FUNCTION std::enable_if_t<Kokkos::is_reducer_v<ReducerType>>
+parallel_scan(const Impl::InlineRangeBoundariesStruct<iType>& loop_boundaries,
+              const Closure& closure, const ReducerType& reducer) {
+  using value_type = typename ReducerType::value_type;
+  value_type scan_val;
+  reducer.init(scan_val);
+
+#if defined(KOKKOS_ENABLE_OPENACC)
+#pragma acc loop seq
+#endif
+  for (iType i = loop_boundaries.start; i < loop_boundaries.end;
+       i += loop_boundaries.increment) {
+    closure(i, scan_val, true);
+  }
+  reducer.reference() = scan_val;
+}
+
+#if defined(KOKKOS_ENABLE_OPENACC)
+#pragma acc routine seq
+#endif
+template <typename iType, class Closure, typename ValueType>
+KOKKOS_INLINE_FUNCTION std::enable_if_t<!Kokkos::is_reducer_v<ValueType>>
+parallel_scan(const Impl::InlineRangeBoundariesStruct<iType>& loop_boundaries,
+              const Closure& closure, ValueType& return_val) {
+  using closure_value_type =
+      typename Impl::FunctorAnalysis<Impl::FunctorPatternInterface::SCAN, void,
+                                     Closure, void>::value_type;
+  static_assert(std::is_same_v<closure_value_type, ValueType>,
+                "Non-matching value types of closure and return type");
+
+  ValueType scan_val = ValueType();
+
+#if defined(KOKKOS_ENABLE_OPENACC)
+#pragma acc loop seq
+#endif
+  for (iType i = loop_boundaries.start; i < loop_boundaries.end;
+       i += loop_boundaries.increment) {
+    closure(i, scan_val, true);
+  }
+  return_val = scan_val;
+}
+
+#if defined(KOKKOS_ENABLE_OPENACC)
+#pragma acc routine seq
+#endif
+template <typename iType, class Closure>
+KOKKOS_INLINE_FUNCTION void parallel_scan(
+    const Impl::InlineRangeBoundariesStruct<iType>& loop_boundaries,
+    const Closure& closure) {
+  using value_type =
+      typename Impl::FunctorAnalysis<Impl::FunctorPatternInterface::SCAN, void,
+                                     Closure, void>::value_type;
+
+  value_type scan_val;
+  parallel_scan(loop_boundaries, closure, scan_val);
+}
+
 }  // namespace Kokkos
 #endif

@@ -464,6 +464,39 @@ struct CheckScanViewsWithConstructedThreadHandle {
 };
 #endif  // !defined(KOKKOS_ENABLE_OPENACC)
 
+template <class ExecSpace>
+struct CheckScanViewsWithInlineHandle {
+  void operator()() const {
+    float_tensor4_t<ExecSpace> M("M");
+    Kokkos::deep_copy(M, 1.f);
+
+    using team_t          = team_member_t<ExecSpace>;
+    using thread_handle   = typename team_t::thread_handle;
+    using inline_handle   = typename thread_handle::inline_handle;
+    const int num_leagues = M.extent_int(0);
+    const float expected =
+        static_cast<float>(M.extent_int(1) * M.extent_int(2) * M.extent_int(3));
+
+    float result = 0.f;
+    Kokkos::parallel_reduce(
+        "check_scan_views_with_inline_handle",
+        Kokkos::TeamPolicy<ExecSpace>(num_leagues, Kokkos::AUTO()),
+        KOKKOS_LAMBDA(const team_t& team, float& update) {
+          auto M_sub = Kokkos::subview(M, team.league_rank(), Kokkos::ALL(),
+                                       Kokkos::ALL(), Kokkos::ALL());
+          // Default vector length is 1. single runs the inline scan once.
+          Kokkos::single(Kokkos::PerTeam(team), [&]() {
+            float local = 0.f;
+            scan_views(inline_handle(thread_handle(team)), M_sub, local);
+            update += local;
+          });
+        },
+        result);
+
+    ASSERT_FLOAT_EQ(result, static_cast<float>(num_leagues) * expected);
+  }
+};
+
 //----------------------------------------------------------------------------
 // parallel_reduce / reduce_views nesting
 //----------------------------------------------------------------------------
@@ -634,6 +667,10 @@ TEST(TEST_CATEGORY, self_similar_scan_views_with_constructed_thread_handle) {
   CheckScanViewsWithConstructedThreadHandle<TEST_EXECSPACE>{}();
 }
 #endif  // !defined(KOKKOS_ENABLE_OPENACC)
+
+TEST(TEST_CATEGORY, self_similar_scan_views_with_inline_handle) {
+  CheckScanViewsWithInlineHandle<TEST_EXECSPACE>{}();
+}
 
 TEST(TEST_CATEGORY, self_similar_reduce_views_with_execution_space) {
   CheckReduceViewsWithExecSpace<TEST_EXECSPACE>{}();
