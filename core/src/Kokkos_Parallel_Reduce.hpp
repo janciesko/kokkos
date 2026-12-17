@@ -576,6 +576,60 @@ inline void parallel_reduce(const size_t& work_count,
   Impl::parallel_reduce_dispatch(Impl::NoLabel{}, policy, functor);
 }
 
+/** \brief  Serial parallel_reduce by the calling execution context.
+ *
+ *  Every caller runs the full range and reduces into result. There is no
+ *  lane selection and no team or vector reduction.
+ */
+// OpenACC provides these overloads with acc routine/loop pragmas.
+#if !defined(KOKKOS_ENABLE_OPENACC)
+template <typename iType, class Closure, typename ValueType>
+KOKKOS_INLINE_FUNCTION std::enable_if_t<!Kokkos::is_reducer_v<ValueType>>
+parallel_reduce(const Impl::InlineRangeBoundariesStruct<iType>& loop_boundaries,
+                const Closure& closure, ValueType& result) {
+  using functor_analysis_type =
+      typename Impl::FunctorAnalysis<Impl::FunctorPatternInterface::REDUCE,
+                                     void, Closure, ValueType>;
+  using wrapped_reducer_type = typename functor_analysis_type::Reducer;
+  using value_type           = typename wrapped_reducer_type::value_type;
+
+  wrapped_reducer_type wrapped_reducer(closure);
+  value_type value;
+  wrapped_reducer.init(&value);
+
+  for (iType i = loop_boundaries.start; i < loop_boundaries.end;
+       i += loop_boundaries.increment) {
+    closure(i, value);
+  }
+
+  wrapped_reducer.final(&value);
+  result = value;
+}
+
+template <typename iType, class Closure, typename ReducerType>
+KOKKOS_INLINE_FUNCTION std::enable_if_t<Kokkos::is_reducer_v<ReducerType>>
+parallel_reduce(const Impl::InlineRangeBoundariesStruct<iType>& loop_boundaries,
+                const Closure& closure, const ReducerType& reducer) {
+  using value_type = typename ReducerType::value_type;
+  using functor_analysis_type =
+      typename Impl::FunctorAnalysis<Impl::FunctorPatternInterface::REDUCE,
+                                     void, ReducerType, value_type>;
+  using wrapped_reducer_type = typename functor_analysis_type::Reducer;
+
+  wrapped_reducer_type wrapped_reducer(reducer);
+  value_type value;
+  wrapped_reducer.init(&value);
+
+  for (iType i = loop_boundaries.start; i < loop_boundaries.end;
+       i += loop_boundaries.increment) {
+    closure(i, value);
+  }
+
+  wrapped_reducer.final(&value);
+  reducer.reference() = value;
+}
+#endif
+
 }  // namespace Kokkos
 
 #endif  // KOKKOS_PARALLEL_REDUCE_HPP

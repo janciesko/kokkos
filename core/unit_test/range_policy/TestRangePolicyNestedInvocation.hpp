@@ -584,6 +584,48 @@ struct CheckReduceViewsWithConstructedThreadHandle {
   }
 };
 
+template <class ExecSpace>
+struct CheckReduceViewsWithInlineHandle {
+  void operator()() const {
+    float_tensor4_t<ExecSpace> M("M");
+    Kokkos::deep_copy(M, 1.f);
+
+    using team_t          = team_member_t<ExecSpace>;
+    using thread_handle   = typename team_t::thread_handle;
+    using inline_handle   = typename thread_handle::inline_handle;
+    const int num_leagues = M.extent_int(0);
+    const int num_threads = M.extent_int(1);
+    const float expected  = static_cast<float>(
+        M.extent_int(0) * M.extent_int(1) * M.extent_int(2) * M.extent_int(3));
+
+    float result = 0.f;
+    Kokkos::parallel_reduce(
+        "check_reduce_views_with_inline_handle",
+        Kokkos::TeamPolicy<ExecSpace>(num_leagues, Kokkos::AUTO()),
+        KOKKOS_LAMBDA(const team_t& team, float& update) {
+          auto M_sub = Kokkos::subview(M, team.league_rank(), Kokkos::ALL(),
+                                       Kokkos::ALL(), Kokkos::ALL());
+          // Default vector length is 1, so each team thread is one lane and
+          // the inline reduce runs once for that caller.
+          float team_sum = 0.f;
+          Kokkos::parallel_reduce(
+              Kokkos::TeamThreadRange(team, num_threads),
+              [&](const thread_handle& th, int i, float& thread_update) {
+                auto M_sub_sub =
+                    Kokkos::subview(M_sub, i, Kokkos::ALL(), Kokkos::ALL());
+                float local = 0.f;
+                reduce_views(inline_handle(th), M_sub_sub, local);
+                thread_update += local;
+              },
+              team_sum);
+          Kokkos::single(Kokkos::PerTeam(team), [&]() { update += team_sum; });
+        },
+        result);
+
+    ASSERT_FLOAT_EQ(result, expected);
+  }
+};
+
 }  // namespace
 
 TEST(TEST_CATEGORY, self_similar_range_policy_with_execution_space) {
@@ -649,4 +691,8 @@ TEST(TEST_CATEGORY, self_similar_reduce_views_with_thread_handle) {
 
 TEST(TEST_CATEGORY, self_similar_reduce_views_with_constructed_thread_handle) {
   CheckReduceViewsWithConstructedThreadHandle<TEST_EXECSPACE>{}();
+}
+
+TEST(TEST_CATEGORY, self_similar_reduce_views_with_inline_handle) {
+  CheckReduceViewsWithInlineHandle<TEST_EXECSPACE>{}();
 }
